@@ -132,12 +132,15 @@ func (w *Writer) Explains(es []*Explain) error {
 				continue
 			}
 			if e.Required != "" {
-				fmt.Fprintf(w.Out, "Required: the render breaks without it.\n\n```text\n%s\n```\n\n", e.Required)
+				fmt.Fprintf(w.Out, "Required%s: the render breaks without it.\n\n```text\n%s\n```\n\n", e.Situation(), e.Required)
 				continue
 			}
 			if len(e.Changes) == 0 {
 				fmt.Fprint(w.Out, "No effect on the rendered output.\n\n")
 				continue
+			}
+			if e.When != "" {
+				fmt.Fprintf(w.Out, "Changes%s:\n\n", e.Situation())
 			}
 			fmt.Fprint(w.Out, "| Object | Field | With the key | Without it |\n|---|---|---|---|\n")
 			for _, c := range e.Changes {
@@ -161,14 +164,14 @@ func (w *Writer) Explains(es []*Explain) error {
 				continue
 			}
 			if e.Required != "" {
-				fmt.Fprintf(w.Out, "%s = %s is required: the render breaks without it\n%s\n", p.Bold(e.Key), short(e.Value), e.Required)
+				fmt.Fprintf(w.Out, "%s = %s is required%s: the render breaks without it\n%s\n", p.Bold(e.Key), short(e.Value), e.Situation(), e.Required)
 				continue
 			}
 			if len(e.Changes) == 0 {
 				fmt.Fprintf(w.Out, "%s = %s has no effect on the rendered output\n", p.Bold(e.Key), short(e.Value))
 				continue
 			}
-			fmt.Fprintf(w.Out, "%s = %s affects:\n", p.Bold(e.Key), short(e.Value))
+			fmt.Fprintf(w.Out, "%s = %s affects%s:\n", p.Bold(e.Key), short(e.Value), e.Situation())
 			obj := ""
 			for _, c := range e.Changes {
 				if c.Object != obj {

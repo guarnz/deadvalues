@@ -7,7 +7,9 @@ Show which manifest fields a key affects
 Show which manifest fields a key affects.
 
 Renders the chart with and without the key and prints every field that
-differs, grouped by Kubernetes object.
+differs, grouped by Kubernetes object. When nothing differs, it also
+renders as an upgrade and before the CRDs of the cluster are installed, as
+scan does, and says when the key matters.
 
 ```
 deadvalues explain <key> [flags]
