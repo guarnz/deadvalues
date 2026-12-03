@@ -171,9 +171,10 @@ func TestCheckAPIVersions(t *testing.T) {
 	}
 }
 
-func TestDeclaredAPIKeepsBootstrapKeys(t *testing.T) {
-	dir := t.TempDir()
-	chart := filepath.Join(dir, "chart")
+// bootstrapChart writes a chart whose serviceMonitor.trustCRDsExist only matters while the
+// cluster does not serve monitoring.coreos.com/v1, as cilium's.
+func bootstrapChart(t *testing.T, chart string) {
+	t.Helper()
 	writeFile(t, filepath.Join(chart, "Chart.yaml"), "apiVersion: v2\nname: repro\nversion: 0.1.0\n")
 	writeFile(t, filepath.Join(chart, "values.yaml"), "serviceMonitor:\n  enabled: false\n  trustCRDsExist: false\n")
 	writeFile(t, filepath.Join(chart, "templates", "validate.yaml"), `{{- if .Values.serviceMonitor.enabled }}
@@ -185,6 +186,12 @@ func TestDeclaredAPIKeepsBootstrapKeys(t *testing.T) {
 {{- end }}
 `)
 	writeFile(t, filepath.Join(chart, "templates", "configmap.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\ndata:\n  monitored: {{ .Values.serviceMonitor.enabled | quote }}\n")
+}
+
+func TestDeclaredAPIKeepsBootstrapKeys(t *testing.T) {
+	dir := t.TempDir()
+	chart := filepath.Join(dir, "chart")
+	bootstrapChart(t, chart)
 	vals := filepath.Join(dir, "values.yaml")
 	writeFile(t, vals, "serviceMonitor:\n  enabled: true\n  trustCRDsExist: true\n")
 	status := func(out string) string {
@@ -307,6 +314,42 @@ func TestKeysOnlyAnUpgradeReads(t *testing.T) {
 		if s := keys["unused"].Status; !strings.HasPrefix(s, "DEAD") {
 			t.Errorf("unused = %s: no render reads it", s)
 		}
+	}
+}
+
+func TestExplainSaysWhenTheKeyMatters(t *testing.T) {
+	dir := t.TempDir()
+	upgrade, bootstrap := filepath.Join(dir, "upgrade"), filepath.Join(dir, "bootstrap")
+	upgradeChart(t, upgrade)
+	bootstrapChart(t, bootstrap)
+	upVals, bootVals := filepath.Join(dir, "up.yaml"), filepath.Join(dir, "boot.yaml")
+	writeFile(t, upVals, "name: web\npassword: secret\nhook:\n  enabled: false\n")
+	writeFile(t, bootVals, "serviceMonitor:\n  enabled: true\n  trustCRDsExist: true\n")
+	api, checked := "monitoring.coreos.com/v1/ServiceMonitor", "monitoring.coreos.com/v1"
+
+	type explained struct {
+		When, Required string
+		MissingAPIs    []string
+		Changes        []struct{ Object string }
+	}
+	var e explained
+	out, _ := runCLI(t, "explain", "hook.enabled", "--chart", upgrade, "-f", upVals, "-o", "json")
+	if err := decodeReport(out, &e); err != nil || e.When != "upgrade" || len(e.Changes) == 0 {
+		t.Errorf("hook.enabled only changes an upgrade: want when upgrade with changes (%v)\n%s", err, out)
+	}
+	e = explained{}
+	out, _ = runCLI(t, "explain", "name", "--chart", upgrade, "-f", upVals, "-o", "json")
+	if err := decodeReport(out, &e); err != nil || e.When != "" || len(e.Changes) == 0 {
+		t.Errorf("name changes every render: want no when (%v)\n%s", err, out)
+	}
+	e = explained{}
+	out, _ = runCLI(t, "explain", "serviceMonitor.trustCRDsExist", "--chart", bootstrap, "-f", bootVals, "-o", "json", "--api-versions", api)
+	if err := decodeReport(out, &e); err != nil || e.When != "bootstrap" || e.Required == "" || !slices.Contains(e.MissingAPIs, checked) {
+		t.Errorf("trustCRDsExist only matters before the CRDs: want when bootstrap, required, %s missing (%v)\n%s", checked, err, out)
+	}
+	out, _ = runCLI(t, "explain", "serviceMonitor.trustCRDsExist", "--chart", bootstrap, "-f", bootVals, "--api-versions", api, "--color", "never")
+	if !strings.Contains(out, "is required while the cluster does not serve "+checked+" yet") {
+		t.Errorf("table:\n%s", out)
 	}
 }
 

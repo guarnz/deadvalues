@@ -536,8 +536,21 @@ type Explain struct {
 	// Required is why the render breaks without the key.
 	Required string `json:"required,omitempty"`
 	// Group is the map to remove with the key when that changes nothing: it is dead with it.
-	Group string `json:"group,omitempty"`
-	Error string `json:"error,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	When        string   `json:"when,omitempty"`
+	MissingAPIs []string `json:"missingAPIs,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+// Situation says when the changes or the requirement apply, after a space, or nothing.
+func (e *Explain) Situation() string {
+	switch e.When {
+	case "upgrade":
+		return " on an upgrade (as Flux and helm upgrade render)"
+	case "bootstrap":
+		return " while the cluster does not serve " + strings.Join(e.MissingAPIs, ", ") + " yet (before its CRDs are installed)"
+	}
+	return ""
 }
 
 func short(v interface{}) string {

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"slices"
+
 	"github.com/spf13/cobra"
 
 	"github.com/guarnz/deadvalues/internal/compare"
@@ -17,7 +19,9 @@ func newExplainCmd(g *globals) *cobra.Command {
 		Long: `Show which manifest fields a key affects.
 
 Renders the chart with and without the key and prints every field that
-differs, grouped by Kubernetes object.`,
+differs, grouped by Kubernetes object. When nothing differs, it also
+renders as an upgrade and before the CRDs of the cluster are installed, as
+scan does, and says when the key matters.`,
 		Example: `  deadvalues explain service.type --app apps/example.yaml
   deadvalues explain service.type -f values.yaml`,
 		Args: cobra.ExactArgs(1),
@@ -61,32 +65,99 @@ func (g *globals) explain(cmd *cobra.Command, j job, path []string) *report.Expl
 		return e
 	}
 	e.Chart = r.Label()
-	if apis := g.repoAPIs(cmd.Context(), j, r.MissingAPIVersions()); len(apis) > 0 {
+	declared := r.DeclaredAPIVersions()
+	withoutAPIs := r.WithoutAPIVersions(declared)
+	apis := g.repoAPIs(cmd.Context(), j, r.MissingAPIVersions())
+	if len(apis) > 0 {
 		r = r.WithAPIVersions(apis)
 	}
-	render := renderFunc(r)
+	rf := renderFunc(r)
 
-	base, err := render(values.CopyMap(j.vals.Values))
+	f, err := effectOf(rf, j.vals.Values, path)
 	if err != nil {
 		e.Error = "baseline render failed: " + err.Error()
 		return e
 	}
-	again, err := render(values.CopyMap(j.vals.Values))
-	if err != nil {
-		e.Error = "baseline render failed: " + err.Error()
+	if f.broke != nil {
+		e.Required = f.broke.Error()
+		e.Group = deadGroup(rf, j.vals.Values, path, f.base, f.noise)
 		return e
 	}
-	noise := compare.Noise(base, again)
-	without := values.CopyMap(j.vals.Values)
-	values.Delete(without, path)
-	snap, err := render(without)
-	if err != nil {
-		e.Required = err.Error()
-		e.Group = deadGroup(render, j.vals.Values, path, base, noise)
+	e.Changes = f.changes
+	if len(e.Changes) > 0 {
 		return e
 	}
-	e.Changes = compare.Changes(base, snap, noise)
+	if !j.installOnly && r.UsesUpgrade() {
+		if f, err := effectOf(renderFunc(r.AsUpgrade()), j.vals.Values, path); err == nil && f.matters(nil) {
+			e.When, e.Changes = "upgrade", f.changes
+			e.Required = errText(f.broke)
+			return e
+		}
+	}
+	if missing := slices.Concat(declared, apis); len(missing) > 0 {
+		apisFix := func(without map[string]interface{}) bool {
+			_, err := rf(without)
+			return err == nil
+		}
+		f, err := effectOf(renderFunc(withoutAPIs), j.vals.Values, path)
+		if err != nil || !f.matters(apisFix) {
+			return e
+		}
+		for _, api := range missing {
+			if one, err := effectOf(renderFunc(r.WithoutAPIVersions([]string{api})), j.vals.Values, path); err == nil && one.matters(apisFix) {
+				f, missing = one, []string{api}
+				break
+			}
+		}
+		e.When, e.MissingAPIs, e.Changes = "bootstrap", missing, f.changes
+		e.Required = errText(f.broke)
+	}
 	return e
+}
+
+type effect struct {
+	base    compare.Snapshot
+	noise   map[string]bool
+	without map[string]interface{}
+	changes []compare.Change
+	broke   error
+}
+
+// effectOf renders vals with and without path; err is set when vals alone do not render.
+func effectOf(rf probe.RenderFunc, vals map[string]interface{}, path []string) (effect, error) {
+	base, err := rf(values.CopyMap(vals))
+	if err != nil {
+		return effect{}, err
+	}
+	again, err := rf(values.CopyMap(vals))
+	if err != nil {
+		return effect{}, err
+	}
+	f := effect{base: base, noise: compare.Noise(base, again), without: values.CopyMap(vals)}
+	values.Delete(f.without, path)
+	snap, err := rf(values.CopyMap(f.without))
+	if err != nil {
+		f.broke = err
+		return f, nil
+	}
+	f.changes = compare.Changes(base, snap, f.noise)
+	return f, nil
+}
+
+// matters tells whether removing the key changes the render, or breaks it when breaks agrees,
+// as reviveDeadKeys decides for scan.
+func (f effect) matters(breaks func(map[string]interface{}) bool) bool {
+	if f.broke != nil {
+		return breaks == nil || breaks(f.without)
+	}
+	return len(f.changes) > 0
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // deadGroup returns the map that holds path when the key cannot go alone, as a port a schema
